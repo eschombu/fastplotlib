@@ -1,9 +1,15 @@
 from imgui_bundle import imgui, icons_fontawesome_6 as fa, imgui_ctx
 
 from ..layouts._subplot import Subplot
-from ._base import Window
+from ._base import Figure, Window
 from ..layouts._utils import IMGUI_TOOLBAR_HEIGHT
 
+try:
+    # Display snapshot upon figure closure if matplotlib is installed
+    import matplotlib.pyplot as mpl_plt  # (not a required dependency)
+    import numpy as np
+except ImportError:
+    plt = None
 
 class SubplotToolbar(Window):
     def __init__(self, subplot: Subplot):
@@ -32,6 +38,7 @@ class SubplotToolbar(Window):
         imgui.begin(f"Toolbar-{hex(id(self._subplot))}", p_open=None, flags=flags)
 
         # push ID to prevent conflict between multiple figs with same UI
+        snapshot_fig = None
         imgui.push_id(self._id_counter)
         with imgui_ctx.begin_horizontal(f"toolbar-{hex(id(self._subplot))}"):
             # autoscale button
@@ -60,8 +67,29 @@ class SubplotToolbar(Window):
             if imgui.is_item_hovered(0):
                 imgui.set_tooltip("maintain aspect")
 
+            # close figure and display snapshot
+            if imgui.button(fa.ICON_FA_POWER_OFF):
+                figure = self._subplot
+                while not isinstance(figure, Figure):
+                    figure = figure.parent
+                if not isinstance(figure, Figure):
+                    print(f"Could not get fastplotlib Figure from input object", flush=True)
+                else:
+                    snapshot = figure.export_numpy(rgb=True)
+                    figure_size = figure.canvas.get_physical_size()
+                    figure.close()
+                    if mpl_plt is not None:
+                        snapshot_fig, ax = mpl_plt.subplots(figsize=tuple(np.asarray(figure_size) / 100))
+                        ax.imshow(snapshot)
+            if imgui.is_item_hovered(0):
+                imgui.set_tooltip("close figure")
+
         # pop id when all UI has been written to window
         imgui.pop_id()
 
         # end window
         imgui.end()
+
+        if snapshot_fig is not None and mpl_plt is not None:
+            mpl_plt.show()
+            mpl_plt.close(snapshot_fig)
