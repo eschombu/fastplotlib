@@ -1,4 +1,8 @@
+from datetime import datetime
+from pathlib import Path
+
 from imgui_bundle import imgui, icons_fontawesome_6 as fa, imgui_ctx
+# Font Awesome icon reference: https://fontawesome.com/v6/search?ic=free-collection
 
 from ..layouts._subplot import Subplot
 from ._base import Figure, Window
@@ -67,13 +71,41 @@ class SubplotToolbar(Window):
             if imgui.is_item_hovered(0):
                 imgui.set_tooltip("maintain aspect")
 
+            # checkbox axes
+            _, self._subplot.axes.visible = imgui.checkbox(
+                fa.ICON_FA_CUBE, self._subplot.axes.visible
+            )
+            if imgui.is_item_hovered(0):
+                imgui.set_tooltip("enable/disable axes")
+
+            # save snapshot
+            if imgui.button(fa.ICON_FA_CAMERA):
+                save_path = Path(f"snapshot_{datetime.now().strftime('%Y-%m-%d_%H:%M:%S')}.png").resolve()
+                figure = self._subplot
+                while not isinstance(figure, Figure):
+                    figure = figure.parent
+                if not isinstance(figure, Figure):
+                    print(f"Could not get fastplotlib Figure from input object", flush=True)
+                elif mpl_plt is not None:
+                    tmp_snapshot = figure.export_numpy(rgb=True)
+                    figure_size = figure.canvas.get_physical_size()
+                    tmp_snapshot_fig, tmp_ax = mpl_plt.subplots(figsize=tuple(np.asarray(figure_size) / 100))
+                    tmp_ax.imshow(tmp_snapshot)
+                    tmp_snapshot_fig.savefig(save_path, bbox_inches='tight', dpi=300)
+                    mpl_plt.close(tmp_snapshot_fig)
+                    print(f"Saved snapshot to {save_path}", flush=True)
+                else:
+                    print("matplotlib is not installed, could not save snapshot!", flush=True)
+            if imgui.is_item_hovered(0):
+                imgui.set_tooltip("save snapshot")
+
             # close figure and display snapshot
             if imgui.button(fa.ICON_FA_POWER_OFF):
                 figure = self._subplot
                 while not isinstance(figure, Figure):
                     figure = figure.parent
                 if not isinstance(figure, Figure):
-                    print(f"Could not get fastplotlib Figure from input object", flush=True)
+                    print("Could not get fastplotlib Figure from input object", flush=True)
                 else:
                     snapshot = figure.export_numpy(rgb=True)
                     figure_size = figure.canvas.get_physical_size()
