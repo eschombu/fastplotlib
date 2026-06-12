@@ -16,6 +16,33 @@ from ..ui import EdgeWindow, SubplotToolbar, StandardRightClickMenu, Popup, GUI_
 from ..ui import ColormapPicker
 
 
+def _patch_jupyter_rfb_char_events():
+    """Workaround for a jupyter_rfb bug that drops typed-character ("char") events.
+
+    In jupyter_rfb <= 1.0.2 (and upstream main as of 2026-06), renderview.js's "input"
+    handler references an undefined ``this.focus_el`` instead of ``this._focusElement``,
+    throwing before the char event is dispatched. The result: backspace works in imgui
+    text inputs but typing does not. We string-patch the frontend JS, which jupyter_rfb
+    stores on the ``_esm`` class attribute and hands to the browser at widget creation
+    time, so this must run before any RemoteFrameBuffer is instantiated (import time).
+    Idempotent and a no-op once jupyter_rfb fixes the typo. Remove when upstream releases
+    a fix (see https://github.com/vispy/jupyter_rfb).
+    """
+    try:
+        from jupyter_rfb.widget import RemoteFrameBuffer
+    except ImportError:
+        return  # jupyter_rfb not installed (e.g. running under glfw/qt) -> nothing to do
+
+    buggy = "this.focus_el.value"
+    if buggy in RemoteFrameBuffer._esm:
+        RemoteFrameBuffer._esm = RemoteFrameBuffer._esm.replace(
+            buggy, "this._focusElement.value"
+        )
+
+
+_patch_jupyter_rfb_char_events()
+
+
 class ImguiFigure(Figure):
     def __init__(
         self,
