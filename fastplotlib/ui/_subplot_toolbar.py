@@ -24,6 +24,25 @@ class SubplotToolbar(Window):
         super().__init__()
 
         self._subplot = subplot
+        self._save_path_buf = ""  # persists across frames for the save dialog
+        self._open_save_dialog = False  # deferred open_popup trigger (id-scope safe)
+
+    def _save_snapshot(self, save_path: Path):
+        figure = self._subplot
+        while not isinstance(figure, Figure):
+            figure = figure.parent
+        if not isinstance(figure, Figure):
+            print("Could not get fastplotlib Figure from input object", flush=True)
+        elif mpl_plt is not None:
+            snapshot = figure.export_numpy(rgb=True)
+            figure_size = figure.canvas.get_physical_size()
+            fig, ax = mpl_plt.subplots(figsize=tuple(np.asarray(figure_size) / 100))
+            ax.imshow(snapshot)
+            fig.savefig(save_path, bbox_inches="tight", dpi=300)
+            mpl_plt.close(fig)
+            print(f"Saved snapshot to {save_path}", flush=True)
+        else:
+            print("matplotlib is not installed, could not save snapshot!", flush=True)
 
     def update(self):
         # get subplot rect
@@ -79,24 +98,13 @@ class SubplotToolbar(Window):
             if imgui.is_item_hovered(0):
                 imgui.set_tooltip("enable/disable axes")
 
-            # save snapshot
+            # save snapshot -> open dialog to specify path
             if imgui.button(fa.ICON_FA_CAMERA):
-                save_path = Path(f"snapshot_{datetime.now().strftime('%Y-%m-%d_%H:%M:%S')}.png").resolve()
-                figure = self._subplot
-                while not isinstance(figure, Figure):
-                    figure = figure.parent
-                if not isinstance(figure, Figure):
-                    print(f"Could not get fastplotlib Figure from input object", flush=True)
-                elif mpl_plt is not None:
-                    tmp_snapshot = figure.export_numpy(rgb=True)
-                    figure_size = figure.canvas.get_physical_size()
-                    tmp_snapshot_fig, tmp_ax = mpl_plt.subplots(figsize=tuple(np.asarray(figure_size) / 100))
-                    tmp_ax.imshow(tmp_snapshot)
-                    tmp_snapshot_fig.savefig(save_path, bbox_inches='tight', dpi=300)
-                    mpl_plt.close(tmp_snapshot_fig)
-                    print(f"Saved snapshot to {save_path}", flush=True)
-                else:
-                    print("matplotlib is not installed, could not save snapshot!", flush=True)
+                # seed with a short, editable relative default (saved relative to cwd)
+                self._save_path_buf = f"snapshot_{datetime.now().strftime('%Y-%m-%d_%H-%M-%S')}.png"
+                # defer open_popup to outside the begin_horizontal id scope so it
+                # matches begin_popup_modal's id (see below)
+                self._open_save_dialog = True
             if imgui.is_item_hovered(0):
                 imgui.set_tooltip("save snapshot")
 
@@ -133,6 +141,27 @@ class SubplotToolbar(Window):
                         ax.imshow(snapshot)
             if imgui.is_item_hovered(0):
                 imgui.set_tooltip("close figure")
+
+        # open the popup here, outside begin_horizontal's id scope, so its id
+        # matches begin_popup_modal below
+        if self._open_save_dialog:
+            imgui.open_popup("Save snapshot")
+            self._open_save_dialog = False
+
+        # save-path dialog (must be issued every frame; shares this id scope)
+        if imgui.begin_popup_modal(
+            "Save snapshot", None, imgui.WindowFlags_.always_auto_resize
+        )[0]:
+            imgui.text("Save figure snapshot to:")
+            imgui.set_next_item_width(400)
+            _, self._save_path_buf = imgui.input_text("##save_path", self._save_path_buf)
+            if imgui.button("Save"):
+                self._save_snapshot(Path(self._save_path_buf).expanduser())
+                imgui.close_current_popup()
+            imgui.same_line()
+            if imgui.button("Cancel"):
+                imgui.close_current_popup()
+            imgui.end_popup()
 
         # pop id when all UI has been written to window
         imgui.pop_id()
