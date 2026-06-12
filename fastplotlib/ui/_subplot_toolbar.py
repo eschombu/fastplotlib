@@ -7,6 +7,7 @@ from imgui_bundle import imgui, icons_fontawesome_6 as fa, imgui_ctx
 from ..layouts._subplot import Subplot
 from ._base import Figure, Window
 from ..layouts._utils import IMGUI_TOOLBAR_HEIGHT
+from ..utils import config
 
 try:
     # Display snapshot upon figure closure if matplotlib is installed
@@ -98,6 +99,23 @@ class SubplotToolbar(Window):
                     print("matplotlib is not installed, could not save snapshot!", flush=True)
             if imgui.is_item_hovered(0):
                 imgui.set_tooltip("save snapshot")
+
+            # save viewpoint to global variable
+            if imgui.button(fa.ICON_FA_MAGNIFYING_GLASS_LOCATION):
+                config.global_view_state = {
+                    'size': self._subplot.get_figure().canvas.get_logical_size(),
+                    'state': self._subplot.camera.get_state(),
+                }
+            if imgui.is_item_hovered(0):
+                imgui.set_tooltip("save view")
+
+            # move viewpoint based on global variable
+            if imgui.button(fa.ICON_FA_LOCATION_CROSSHAIRS):
+                if config.global_view_state is not None:
+                    self._subplot.get_figure().canvas.set_logical_size(*config.global_view_state['size'])
+                    self._subplot.camera.set_state(config.global_view_state['state'])
+            if imgui.is_item_hovered(0):
+                imgui.set_tooltip("go to saved view")
 
             # close figure and display snapshot
             if imgui.button(fa.ICON_FA_POWER_OFF):

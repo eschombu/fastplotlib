@@ -11,6 +11,7 @@ from .enums import *
 @dataclass
 class _Config:
     party_parrot: bool
+    global_view_state: Optional[dict] = None
 
 
 config = _Config(party_parrot=False)
