@@ -8,7 +8,7 @@ import pygfx
 from ..utils.enums import RenderQueue
 from ..graphics import Graphic
 from ..graphics.features import GraphicFeatureEvent, VertexColors
-from ..graphics import LineGraphic, ScatterGraphic, MeshGraphic
+from ..graphics import LineGraphic, ScatterGraphic, MeshGraphic, VectorsGraphic
 from ..utils import mesh_masks
 from ..utils.functions import get_cmap
 
@@ -298,6 +298,56 @@ class SwatchLegendItem(LegendItem):
         return glyph
 
 
+class VectorsLegendItem(LegendItem):
+    """Legend entry for a VectorsGraphic: a small arrow glyph."""
+
+    def _make_glyph(self) -> pygfx.WorldObject:
+        # VectorsGraphic bakes its color into the geometry rather than exposing a
+        # colors feature, so read a representative (shaft) color, defaulting to white.
+        # self._color is intentionally left None -> click toggles visibility (the
+        # graphic has no settable colors to swap for a highlight).
+        color = pygfx.Color("w")
+        try:
+            rgb = self._graphic.world_object.geometry.colors.data[0][:3]
+            color = pygfx.Color(*rgb)
+        except Exception:
+            pass
+
+        group = pygfx.Group()
+        shaft = pygfx.Line(
+            geometry=pygfx.Geometry(
+                positions=np.array([[0, 0, 0], [2.6, 0, 0]], dtype=np.float32)
+            ),
+            material=pygfx.LineMaterial(
+                alpha_mode="blend",
+                render_queue=RenderQueue.overlay,
+                thickness=6,
+                color=color,
+                pick_write=True,
+                depth_write=False,
+                depth_test=False,
+            ),
+        )
+        head = pygfx.Mesh(
+            pygfx.Geometry(
+                positions=np.array(
+                    [[2.4, 1.0, 0], [2.4, -1.0, 0], [4.0, 0, 0]], dtype=np.float32
+                ),
+                indices=np.array([[0, 1, 2]], dtype=np.int32),
+            ),
+            pygfx.MeshBasicMaterial(
+                color=color,
+                alpha_mode="blend",
+                render_queue=RenderQueue.overlay,
+                pick_write=True,
+                depth_write=False,
+                depth_test=False,
+            ),
+        )
+        group.add(shaft, head)
+        return group
+
+
 class Legend(Graphic):
     def __init__(
         self,
@@ -437,6 +487,8 @@ class Legend(Graphic):
             legend_item = ScatterLegendItem(self, graphic, label, position=(x_pos, y_pos))
         elif isinstance(graphic, MeshGraphic):
             legend_item = MeshLegendItem(self, graphic, label, position=(x_pos, y_pos))
+        elif isinstance(graphic, VectorsGraphic):
+            legend_item = VectorsLegendItem(self, graphic, label, position=(x_pos, y_pos))
         else:
             raise ValueError(
                 f"Legend does not support graphics of type `{type(graphic).__name__}` yet."
