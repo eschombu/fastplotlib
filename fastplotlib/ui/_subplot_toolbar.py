@@ -1,4 +1,5 @@
 from datetime import datetime
+from math import radians
 from pathlib import Path
 
 from imgui_bundle import imgui, icons_fontawesome_6 as fa, imgui_ctx
@@ -8,6 +9,9 @@ from ..layouts._subplot import Subplot
 from ._base import Figure, Window
 from ..layouts._utils import IMGUI_TOOLBAR_HEIGHT
 from ..utils import config
+
+# angle (radians) each orbit-button press rotates the camera about the focal point
+ORBIT_INCREMENT = radians(45)
 
 try:
     # Display snapshot upon figure closure if matplotlib is installed
@@ -26,6 +30,15 @@ class SubplotToolbar(Window):
         self._subplot = subplot
         self._save_path_buf = ""  # persists across frames for the save dialog
         self._open_save_dialog = False  # deferred open_popup trigger (id-scope safe)
+
+    def _orbit(self, d_azimuth: float, d_elevation: float):
+        """Rotate the camera about the scene's focal point by the given angles (radians)."""
+        controller = self._subplot.controller
+        # all rotation controllers (orbit/trackball/fly) expose `rotate`; panzoom does not
+        if hasattr(controller, "rotate"):
+            controller.rotate(
+                (d_azimuth, d_elevation), self._subplot.frame.rect, animate=False
+            )
 
     def _save_snapshot(self, save_path: Path):
         figure = self._subplot
@@ -97,6 +110,29 @@ class SubplotToolbar(Window):
             )
             if imgui.is_item_hovered(0):
                 imgui.set_tooltip("enable/disable axes")
+
+            # orbit buttons: rotate camera about the focal point in fixed increments
+            # (3D/perspective views only -- not meaningful for orthographic/panzoom)
+            if self._subplot.camera.fov != 0:
+                if imgui.button(fa.ICON_FA_ARROW_LEFT):
+                    self._orbit(ORBIT_INCREMENT, 0.0)
+                if imgui.is_item_hovered(0):
+                    imgui.set_tooltip("orbit left")
+
+                if imgui.button(fa.ICON_FA_ARROW_RIGHT):
+                    self._orbit(-ORBIT_INCREMENT, 0.0)
+                if imgui.is_item_hovered(0):
+                    imgui.set_tooltip("orbit right")
+
+                if imgui.button(fa.ICON_FA_ARROW_UP):
+                    self._orbit(0.0, ORBIT_INCREMENT)
+                if imgui.is_item_hovered(0):
+                    imgui.set_tooltip("orbit up")
+
+                if imgui.button(fa.ICON_FA_ARROW_DOWN):
+                    self._orbit(0.0, -ORBIT_INCREMENT)
+                if imgui.is_item_hovered(0):
+                    imgui.set_tooltip("orbit down")
 
             # save snapshot -> open dialog to specify path
             if imgui.button(fa.ICON_FA_CAMERA):
