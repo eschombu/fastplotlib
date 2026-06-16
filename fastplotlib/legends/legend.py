@@ -135,6 +135,7 @@ class LegendItem:
                 color="w",
                 outline_color="w",
                 outline_thickness=0,
+                pick_write=True,
                 depth_write=False,
                 depth_test=False,
             ),
@@ -149,7 +150,7 @@ class LegendItem:
 
         self.world_object.world.y = position[1]
 
-        self.world_object.add_event_handler(self._highlight_graphic, "click")
+        self.world_object.add_event_handler(self._on_click, "click")
 
     def _make_glyph(self) -> pygfx.WorldObject:
         """Build and return the marker WorldObject for this entry. Implemented by subclasses."""
@@ -191,8 +192,16 @@ class LegendItem:
         self._color = pygfx.Color(np.unique(new_color, axis=0).ravel())
         self._glyph_world_object.material.color = self._color
 
-    def _highlight_graphic(self, ev):
-        # only single-color items support highlighting
+    def _on_click(self, ev):
+        # left click -> toggle the graphic's visibility (works for every entry);
+        # right click -> toggle the highlight color (only single-color entries)
+        if ev.button == 1:
+            self._graphic.visible = not self._graphic.visible
+        elif ev.button == 2:
+            self._toggle_highlight()
+
+    def _toggle_highlight(self):
+        # cmap swatches / vectors have no single color to swap
         if self._color is None:
             return
 
@@ -223,6 +232,7 @@ class LineLegendItem(LegendItem):
                 render_queue=RenderQueue.overlay,
                 thickness=8,
                 color=color,
+                pick_write=True,
                 depth_write=False,
                 depth_test=False,
             ),
@@ -280,6 +290,7 @@ class MeshLegendItem(LegendItem):
                 color=color,
                 alpha_mode="blend",
                 render_queue=RenderQueue.overlay,
+                pick_write=True,
                 depth_write=False,
                 depth_test=False,
             ),
@@ -308,6 +319,7 @@ class SwatchLegendItem(LegendItem):
                 map=pygfx.TextureMap(texture, filter="linear"),
                 alpha_mode="blend",
                 render_queue=RenderQueue.overlay,
+                pick_write=True,
                 depth_write=False,
                 depth_test=False,
             ),
