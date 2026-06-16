@@ -231,24 +231,43 @@ class LineLegendItem(LegendItem):
 
 class ScatterLegendItem(LegendItem):
     def _make_glyph(self) -> pygfx.WorldObject:
-        # a single filled marker; circle at the type level (matching the graphic's
-        # specific marker shape is a later refinement)
+        # a single filled marker matching the scatter's marker shape when it's a
+        # uniform marker (pygfx accepts matplotlib-style chars like 'o','s','^');
+        # fall back to a circle for per-point markers or unsupported shapes
         color = self._solid_color()
+        # resolve a single marker shape: a uniform marker is a string; a per-vertex
+        # marker (VertexMarkers) exposes a `.value` array -- use it if all the same
+        marker = "circle"
+        g_markers = getattr(self._graphic, "markers", None)
+        if isinstance(g_markers, str):
+            marker = g_markers
+        elif g_markers is not None and hasattr(g_markers, "value"):
+            shapes = np.unique(np.asarray(g_markers.value))
+            if shapes.size == 1:
+                marker = str(shapes[0])
+
         positions = np.array([[1.5, 0, 0]], dtype=np.float32)
-        return pygfx.Points(
-            geometry=pygfx.Geometry(positions=positions),
-            material=pygfx.PointsMarkerMaterial(
+
+        def _material(shape):
+            return pygfx.PointsMarkerMaterial(
                 color=color,
                 size=12,
-                marker="circle",
+                marker=shape,
                 edge_color=color,
                 edge_width=0,
                 alpha_mode="blend",
                 render_queue=RenderQueue.overlay,
+                pick_write=True,
                 depth_write=False,
                 depth_test=False,
-            ),
-        )
+            )
+
+        try:
+            material = _material(marker)
+        except Exception:
+            material = _material("circle")
+
+        return pygfx.Points(geometry=pygfx.Geometry(positions=positions), material=material)
 
 
 class MeshLegendItem(LegendItem):
