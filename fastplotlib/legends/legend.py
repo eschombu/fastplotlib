@@ -23,6 +23,7 @@ from ..utils.functions import get_cmap
 LEGEND_FONT_SIZE = 6  # label text size
 LEGEND_ROW_HEIGHT = 10  # vertical spacing between entries
 LEGEND_LABEL_OFFSET = 10  # x-gap reserved for the glyph, before the label text
+LEGEND_COLUMN_SPACING = 6  # extra x-gap between columns
 # empirically, label text is ~0.5 * font_size wide per character; used to estimate
 # the legend extent (and dock size) without needing a render to lay out the text
 _WORLD_PER_CHAR = 0.5 * LEGEND_FONT_SIZE
@@ -463,7 +464,8 @@ class Legend(Graphic):
         self,
         plot_area,
         highlight_color: str | tuple | np.ndarray = "w",
-        max_rows: int = 5,
+        max_rows: int = None,
+        max_columns: int = None,
         *args,
         **kwargs,
     ):
@@ -477,9 +479,17 @@ class Legend(Graphic):
         highlight_color: Union[str, tuple, np.ndarray], default "w"
             highlight color
 
-        max_rows: int, default 5
-            maximum number of rows allowed in the legend
+        max_rows: int, optional
+            maximum entries per column before wrapping into a new column
 
+        max_columns: int, optional
+            maximum number of columns before wrapping into a new row of columns
+
+        If both ``max_rows`` and ``max_columns`` are given and their product is
+        less than the number of entries, a ``ValueError`` is raised. If only one is
+        given the other is unbounded; if neither is given the column count is chosen
+        automatically to best fill the dock (re-chosen when the dock is resized). The
+        layout is (re)applied via :meth:`apply_layout`.
         """
         self._graphics: list[Graphic] = list()
 
@@ -518,6 +528,15 @@ class Legend(Graphic):
         if self._plot_area.__class__.__name__ == "Dock":
             if self._plot_area.size < 1:
                 self._plot_area.size = 100
+            # re-pick the column count and re-fill when the canvas/figure is resized
+            self._plot_area.renderer.add_event_handler(self.apply_layout, "resize")
+            # re-fit for the first few render cycles, once the real text bounds and
+            # dock viewport are settled (pre-render estimates can be slightly off);
+            # then stop so we don't fight manual zoom/pan
+            self._refit_frames = 3
+            figure = self._plot_area.get_figure()
+            if figure is not None:
+                figure.add_animations(self._post_render_fit, post_render=True)
 
         # TODO: refactor with "moveable graphic" base class once that's done
         self._mesh.add_event_handler(self._pointer_down, "pointer_down")
@@ -528,9 +547,7 @@ class Legend(Graphic):
         self._initial_controller_state = self._plot_area.controller.enabled
 
         self._max_rows = max_rows
-
-        self._row_counter = 0
-        self._col_counter = 0
+        self._max_columns = max_columns
 
     def graphics(self) -> tuple[Graphic, ...]:
         return tuple(self._graphics)
@@ -551,41 +568,10 @@ class Legend(Graphic):
 
         self._check_label_unique(label)
 
-        new_col_ix = self._col_counter
-        new_row_ix = self._row_counter
-
-        x_pos = 0
-        y_pos = 0
-
-        if self._row_counter == self._max_rows:
-            # set counters
-            new_col_ix = self._col_counter + 1
-
-            # get x position offset for this new column of LegendItems
-            # start by getting the LegendItems in the previous column
-            prev_column_items: list[LegendItem] = list(self._items.values())[
-                -self._max_rows :
-            ]
-            # x position of LegendItems in previous column
-            x_pos = prev_column_items[-1].world_object.world.x
-            max_width = 0
-            # get width of widest LegendItem in previous column to add to x_pos offset for this column
-            for item in prev_column_items:
-                bbox = item.world_object.get_world_bounding_box()
-                width, height, depth = np.ptp(bbox, axis=0)
-                max_width = max(max_width, width)
-
-            # x position offset for this new column
-            x_pos = x_pos + max_width + 15  # add 15 for spacing
-
-            # rest row index for next iteration
-            new_row_ix = 1
-        else:
-            if len(self._items) > 0:
-                x_pos = list(self._items.values())[-1].world_object.world.x
-
-            y_pos = new_row_ix * -LEGEND_ROW_HEIGHT
-            new_row_ix = self._row_counter + 1
+        # initial single-column placement; the final grid (max_rows / max_columns) is
+        # applied by apply_layout() once the full set of entries is known
+        x_pos = 0.0
+        y_pos = -len(self._items) * LEGEND_ROW_HEIGHT
 
         # colormap-based graphics (volumes, or cmap-using mesh/scatter/line) get a
         # gradient swatch; otherwise dispatch by type to a solid-color glyph
@@ -615,9 +601,6 @@ class Legend(Graphic):
         self._items[graphic._fpl_address] = legend_item
 
         graphic.add_event_handler(partial(self.remove_graphic, graphic), "deleted")
-
-        self._col_counter = new_col_ix
-        self._row_counter = new_row_ix
 
         # reframe the dock camera so newly added labels are not clipped
         self._fit_dock_camera()
@@ -656,54 +639,201 @@ class Legend(Graphic):
 
         return min(lefts), max(rights), max(tops), min(bottoms)
 
-    def recommended_dock_size(self, location: str) -> int:
+    def _column_width(self) -> float:
+        """Approximate world width of a single legend column (glyph + longest label)."""
+        if not self._items:
+            return 0.0
+        max_chars = max(len(item.label) for item in self._items.values())
+        return LEGEND_LABEL_OFFSET + max_chars * _WORLD_PER_CHAR
+
+    def _legend_extent(self) -> tuple[float, float, float, float] | None:
         """
-        Recommended dock size (px) so the legend's text is legible and not clipped.
+        World extent ``(left, right, top, bottom)`` of the legend.
 
-        For left/right docks this is a width based on the longest label; for
-        top/bottom docks it is a height based on the number of rows.
+        Prefers the *real* rendered bounding box (which reflects true laid-out text
+        widths once the figure has drawn) and falls back to the pre-render estimate.
         """
-        extent = self.get_extent()
-        if extent is None:
-            return 100
+        bbox = self._legend_items_group.get_world_bounding_box()
+        if bbox is not None:
+            left, bottom = float(bbox[0][0]), float(bbox[0][1])
+            right, top = float(bbox[1][0]), float(bbox[1][1])
+            if right > left and top > bottom:
+                return left, right, top, bottom
+        return self.get_extent()
 
-        left, right, top, bottom = extent
-        # px-per-world target chosen so font_size renders at a legible on-screen size
-        target = 2.3
-        if location in ("left", "right"):
-            return int(min(max((right - left) * target, 90), 320))
-        return int(min(max((top - bottom) * target, 60), 320))
-
-    def _fit_dock_camera(self):
+    def _resolve_rows_per_column(self) -> int:
         """
-        If this legend lives in a ``Dock``, frame its orthographic camera to the
-        legend content so labels are not clipped.
+        Resolve the number of rows per column from ``max_rows``/``max_columns``.
 
-        Uses a square view sized to the larger content dimension with
-        ``maintain_aspect=True``. This matches the framing that looked correct for
-        short labels, but sized to the full content width so long labels fit;
-        ``maintain_aspect`` keeps markers and text undistorted, and the (typically
-        much taller) dock simply shows extra vertical margin.
+        Raises ``ValueError`` if both are set and their product is less than the
+        number of entries (the grid cannot hold all labels).
+        """
+        n = len(self._items)
+        if n == 0:
+            return 1
+
+        max_rows, max_columns = self._max_rows, self._max_columns
+
+        if max_rows is not None and max_columns is not None:
+            if max_rows * max_columns < n:
+                raise ValueError(
+                    f"max_rows ({max_rows}) x max_columns ({max_columns}) = "
+                    f"{max_rows * max_columns} is less than the number of legend "
+                    f"labels ({n})"
+                )
+            return max_rows
+
+        if max_rows is not None:
+            return max_rows
+
+        if max_columns is not None:
+            # distribute entries over at most max_columns columns
+            return int(np.ceil(n / max_columns))
+
+        # neither specified -> auto-choose the column count that best fills the dock
+        return self._auto_rows_per_column(n)
+
+    def _auto_rows_per_column(self, n: int) -> int:
+        """
+        Choose rows-per-column so the legend best fills its dock when fit to view.
+
+        Picks the column count that maximizes the fit-all scale (and hence text size)
+        for the dock's current width x height, so a single column is used until there
+        are enough entries that extra columns enlarge the legend. Re-runs on resize,
+        so widening the dock automatically adds columns. Falls back to a single column
+        outside a laid-out Dock.
         """
         if self._plot_area.__class__.__name__ != "Dock":
+            return n
+
+        rect = self._plot_area.viewport.rect
+        dock_w, dock_h = rect[2], rect[3]
+        if dock_w <= 0 or dock_h <= 0:
+            return n  # viewport not laid out yet; corrected by the post-render re-fit
+
+        col_w = self._column_width() + LEGEND_COLUMN_SPACING
+        best_cols, best_scale = 1, -1.0
+        for cols in range(1, n + 1):
+            rows = int(np.ceil(n / cols))
+            content_w = cols * col_w
+            content_h = rows * LEGEND_ROW_HEIGHT
+            # fit-all scale = limiting of width/height fit (px per world)
+            scale = min(dock_w / content_w, dock_h / content_h)
+            if scale > best_scale:
+                best_scale, best_cols = scale, cols
+
+        return int(np.ceil(n / best_cols))
+
+    def _relayout(self, rows_per_column: int):
+        """Position all entries into a grid of ``rows_per_column`` rows per column."""
+        rows_per_column = max(int(rows_per_column), 1)
+        col_w = self._column_width() + LEGEND_COLUMN_SPACING
+
+        for i, item in enumerate(self._items.values()):
+            col, row = divmod(i, rows_per_column)
+            x = col * col_w
+            y = -row * LEGEND_ROW_HEIGHT
+            item.world_object.world.x = x
+            item._label_world_object.world.x = x + LEGEND_LABEL_OFFSET
+            item.world_object.world.y = y
+            item._position = (x, y)
+
+        self._reset_mesh_dims()
+
+    def apply_layout(self, *args):
+        """
+        Lay out the entries into columns per ``max_rows``/``max_columns`` (or the
+        auto column count) and re-fit the dock. Raises ``ValueError`` if an explicit
+        ``max_rows`` x ``max_columns`` grid is too small to hold all labels. ``*args``
+        lets this double as a renderer "resize" handler.
+        """
+        if not self._items:
             return
+        self._relayout(self._resolve_rows_per_column())
+        self._fit_dock_camera()
+
+    # px-per-world target so font_size renders at a legible on-screen size
+    _LEGIBLE_SCALE = 2.8
+
+    def recommended_dock_size(self, location: str) -> int:
+        """
+        Recommended dock size (px) so one column of the legend is legible.
+
+        For left/right docks this is a width that fits one column; for top/bottom it
+        is a height that fits the rows. The dock can always be resized afterwards via
+        :attr:`dock_size` (which re-fills the legend).
+        """
+        if not self._items:
+            return 100
+
+        if location in ("left", "right"):
+            return int(min(max(self._column_width() * self._LEGIBLE_SCALE, 120), 400))
 
         extent = self.get_extent()
-        if extent is None:
+        _, _, top, bottom = extent
+        return int(min(max((top - bottom) * self._LEGIBLE_SCALE, 60), 400))
+
+    @property
+    def dock_size(self) -> int:
+        """Get or set the size (px) of the dock holding the legend; setting re-fills it."""
+        return self._plot_area.size
+
+    @dock_size.setter
+    def dock_size(self, value: int):
+        self._plot_area.size = value
+        # re-pick the auto column count for the new width, then re-fit
+        self.apply_layout()
+
+    def fit_to_dock(self):
+        """Re-frame the legend to fill its dock at a legible scale (public alias)."""
+        self._fit_dock_camera()
+
+    def _fit_dock_camera(self, *args):
+        """
+        If this legend lives in a ``Dock``, frame its orthographic camera so the
+        *entire* legend is visible and centered, filling the dock.
+
+        The whole legend extent is shown (with a small margin); ``maintain_aspect``
+        keeps text/markers undistorted, so the legend fills the dock in its limiting
+        dimension. This guarantees the complete legend appears in figure exports
+        without any manual zoom/pan. Use a larger dock (``dock_size``) or fewer rows
+        per column (``max_columns``) to enlarge the text. ``*args`` lets this double
+        as a renderer "resize" handler.
+        """
+        if self._plot_area.__class__.__name__ != "Dock" or not self._items:
             return
 
-        left, right, top, bottom = extent
+        left, right, top, bottom = self._legend_extent()
         cx, cy = (left + right) / 2, (top + bottom) / 2
-        # square side = larger content dimension (+margin) so the full width fits
-        side = max(right - left, top - bottom) * 1.1 + 4
+
+        margin = 1.08  # a little breathing room around the content
+        width = max(right - left, 1.0) * margin
+        height = max(top - bottom, 1.0) * margin
 
         camera = self._plot_area.camera
         camera.maintain_aspect = True
         state = camera.get_state()
-        state["width"] = side
-        state["height"] = side
+        state["width"] = width
+        state["height"] = height
         state["position"] = (cx, cy, state["position"][2])
         camera.set_state(state)
+
+    def _post_render_fit(self, *args):
+        """
+        Re-fit the dock camera for the first few render cycles, then unregister.
+
+        Runs as a post-render figure animation so it uses the settled viewport rect
+        and real (laid-out) text bounds, correcting the pre-render estimate. Stops
+        after a few frames so it never overrides the user's manual zoom/pan.
+        """
+        self._fit_dock_camera()
+        self._refit_frames -= 1
+        if self._refit_frames <= 0:
+            figure = self._plot_area.get_figure()
+            try:
+                figure.remove_animation(self._post_render_fit)
+            except (KeyError, AttributeError):
+                pass
 
     def remove_graphic(self, graphic: Graphic):
         self._graphics.remove(graphic)
@@ -712,13 +842,8 @@ class Legend(Graphic):
         self._reset_item_positions()
 
     def _reset_item_positions(self):
-        for i, (graphic_loc, legend_item) in enumerate(self._items.items()):
-            y_pos = i * -LEGEND_ROW_HEIGHT
-            legend_item.world_object.world.y = y_pos
-            legend_item._position = (legend_item._position[0], y_pos)
-
-        self._reset_mesh_dims()
-        self._fit_dock_camera()
+        # re-apply the grid (max_rows / max_columns) after add/remove/reorder
+        self.apply_layout()
 
     def reorder(self, labels: Iterable[str]):
         all_labels = [legend_item.label for legend_item in self._items.values()]

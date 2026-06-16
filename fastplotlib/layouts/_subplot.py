@@ -146,7 +146,14 @@ class Subplot(PlotArea):
         self.frame.toolbar_visible = visible
         self.frame.reset_viewport()
 
-    def add_legend(self, location: str = "right", size: int = None, **kwargs):
+    def add_legend(
+        self,
+        location: str = "right",
+        size: int = None,
+        max_rows: int = None,
+        max_columns: int = None,
+        **kwargs,
+    ):
         """
         Add a :class:`.Legend` to a dock of this subplot, auto-populated with all
         named graphics in the subplot.
@@ -164,12 +171,22 @@ class Subplot(PlotArea):
             dock to place the legend in, one of "left", "top", "right", "bottom"
 
         size: int, optional
-            size (px) of the dock. If ``None`` (default) it is sized to fit the
-            longest label (width for left/right docks, height for top/bottom). The
-            dock size can also be changed afterwards via ``subplot.docks[location].size``.
+            size (px) of the dock. If ``None`` (default) it is sized so one column of
+            entries is legible. Resize afterwards via ``legend.dock_size = N`` (which
+            re-fills the legend) or ``subplot.docks[location].size``.
+
+        max_rows: int, optional
+            maximum entries per column before wrapping into a new column.
+
+        max_columns: int, optional
+            maximum number of columns. If both ``max_rows`` and ``max_columns`` are
+            given and their product is less than the number of entries, a
+            ``ValueError`` is raised. If neither is given the column count is chosen
+            automatically to best fill the dock (and re-chosen when the dock is
+            resized via ``legend.dock_size``), so the whole legend stays visible.
 
         kwargs
-            passed to :class:`.Legend` (e.g. ``highlight_color``, ``max_rows``)
+            passed to :class:`.Legend` (e.g. ``highlight_color``)
 
         Returns
         -------
@@ -181,6 +198,11 @@ class Subplot(PlotArea):
             raise ValueError(
                 f"`location` must be one of {list(self.docks)}, not '{location}'"
             )
+
+        if max_rows is not None:
+            kwargs["max_rows"] = max_rows
+        if max_columns is not None:
+            kwargs["max_columns"] = max_columns
 
         dock = self.docks[location]
         legend = Legend(dock, **kwargs)
@@ -195,10 +217,11 @@ class Subplot(PlotArea):
                 # (multi-color, colormap-based, or unsupported type)
                 continue
 
-        # size the dock (auto from longest label unless overridden) then frame the
-        # dock's orthographic camera so labels are not clipped
+        # size the dock (auto from longest label unless overridden), then resolve the
+        # grid layout (raises if max_rows x max_columns can't hold all labels) and
+        # frame the dock camera
         dock.size = legend.recommended_dock_size(location) if size is None else size
-        legend._fit_dock_camera()
+        legend.apply_layout()
 
         return legend
 
