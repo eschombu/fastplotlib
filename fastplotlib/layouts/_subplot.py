@@ -146,6 +146,62 @@ class Subplot(PlotArea):
         self.frame.toolbar_visible = visible
         self.frame.reset_viewport()
 
+    def add_legend(self, location: str = "right", size: int = None, **kwargs):
+        """
+        Add a :class:`.Legend` to a dock of this subplot, auto-populated with all
+        named graphics in the subplot.
+
+        The legend lives in an orthographic dock, so it renders as a stable 2D panel
+        even when this subplot uses a 3D (perspective) camera, and it is included in
+        figure snapshots/exports (``Figure.export_numpy``).
+
+        Graphics the legend cannot represent yet (multiple colors, colormap-based, or
+        unsupported types) are skipped.
+
+        Parameters
+        ----------
+        location: str, default "right"
+            dock to place the legend in, one of "left", "top", "right", "bottom"
+
+        size: int, optional
+            size (px) of the dock. If ``None`` (default) it is sized to fit the
+            longest label (width for left/right docks, height for top/bottom). The
+            dock size can also be changed afterwards via ``subplot.docks[location].size``.
+
+        kwargs
+            passed to :class:`.Legend` (e.g. ``highlight_color``, ``max_rows``)
+
+        Returns
+        -------
+        Legend
+        """
+        from ..legends import Legend
+
+        if location not in self.docks:
+            raise ValueError(
+                f"`location` must be one of {list(self.docks)}, not '{location}'"
+            )
+
+        dock = self.docks[location]
+        legend = Legend(dock, **kwargs)
+
+        for graphic in self.graphics:
+            if not getattr(graphic, "name", None):
+                continue
+            try:
+                legend.add_graphic(graphic)
+            except ValueError:
+                # skip graphics the legend can't represent yet
+                # (multi-color, colormap-based, or unsupported type)
+                continue
+
+        # size the dock (auto from longest label unless overridden) then frame the
+        # dock's orthographic camera so labels are not clipped
+        dock.size = legend.recommended_dock_size(location) if size is None else size
+        legend._fit_dock_camera()
+
+        return legend
+
     def _render(self):
         self.axes.update_using_camera()
         super()._render()

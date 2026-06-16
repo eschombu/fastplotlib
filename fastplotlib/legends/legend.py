@@ -7,87 +7,125 @@ import pygfx
 
 from ..utils.enums import RenderQueue
 from ..graphics import Graphic
-from ..graphics.features import GraphicFeatureEvent
-from ..graphics import LineGraphic, ScatterGraphic, ImageGraphic
+from ..graphics.features import GraphicFeatureEvent, VertexColors
+from ..graphics import LineGraphic, ScatterGraphic, MeshGraphic
 from ..utils import mesh_masks
+from ..utils.functions import get_cmap
+
+
+# legend layout constants (world units)
+LEGEND_FONT_SIZE = 6  # label text size
+LEGEND_ROW_HEIGHT = 10  # vertical spacing between entries
+LEGEND_LABEL_OFFSET = 10  # x-gap reserved for the glyph, before the label text
+# empirically, label text is ~0.5 * font_size wide per character; used to estimate
+# the legend extent (and dock size) without needing a render to lay out the text
+_WORLD_PER_CHAR = 0.5 * LEGEND_FONT_SIZE
+
+
+def _get_uniform_color(graphic: Graphic) -> pygfx.Color | None:
+    """
+    Return a single ``pygfx.Color`` if the graphic has one uniform/single color.
+
+    Returns ``None`` if the graphic has multiple distinct colors or no usable color
+    attribute (e.g. a colormap-based graphic). Multi-color / colormap glyphs are a
+    later increment; for now those graphics are skipped by the legend.
+    """
+    colors = getattr(graphic, "colors", None)
+    if colors is None:
+        return None
+
+    # VertexColors feature -> (N, 4) array; only usable if all rows are identical
+    if isinstance(colors, VertexColors):
+        unique = np.unique(colors.value, axis=0)
+        if unique.shape[0] != 1:
+            return None
+        return pygfx.Color(unique.ravel())
+
+    # UniformColor path: `graphic.colors` is already a pygfx.Color / RGBA value
+    try:
+        return pygfx.Color(colors)
+    except Exception:
+        return None
+
+
+def _get_cmap_name(graphic: Graphic) -> str | None:
+    """
+    Return the graphic's colormap name if it has one, else ``None``.
+
+    Handles ``ImageVolumeGraphic``/``MeshGraphic`` (``.cmap`` is the name string) and
+    ``ScatterGraphic``/``LineGraphic`` (``.cmap`` is a ``VertexCmap`` with a ``.name``).
+    Non-string cmaps (e.g. a mesh given a Texture/dict) and graphics without a cmap
+    return ``None``.
+    """
+    try:
+        cmap = getattr(graphic, "cmap", None)
+    except Exception:
+        return None
+
+    if cmap is None:
+        return None
+    if isinstance(cmap, str):
+        return cmap
+
+    # VertexCmap (scatter/line) exposes a `.name`
+    name = getattr(cmap, "name", None)
+    return name if isinstance(name, str) else None
 
 
 class LegendItem:
     def __init__(
         self,
+        parent,
+        graphic: Graphic,
         label: str,
-        color: pygfx.Color,
+        position: tuple[int, int],
     ):
         """
+        Base class for a single legend entry: a type-specific glyph plus a text label.
+
+        Subclasses implement ``_make_glyph()`` to build the marker WorldObject (a line,
+        marker, mesh swatch, etc.). Everything else -- label text, grouping, positioning,
+        color-change handling and click-to-highlight -- is shared here.
 
         Parameters
         ----------
-        label: str
+        parent: Legend
 
-        color: pygfx.Color
-        """
-        self._label = label
-        self._color = color
-
-
-class LineLegendItem(LegendItem):
-    def __init__(
-        self, parent, graphic: LineGraphic, label: str, position: tuple[int, int]
-    ):
-        """
-
-        Parameters
-        ----------
-        graphic: LineGraphic
+        graphic: Graphic
+            the graphic this entry represents
 
         label: str
+            entry label; falls back to ``graphic.name`` if ``None``
 
         position: [x, y]
         """
-
-        if label is not None:
-            pass
-
-        elif graphic.name is not None:
-            pass
-
-        else:
-            raise ValueError(
-                "Must specify `label` or Graphic must have a `name` to auto-use as the label"
-            )
-
-        # for now only support lines with a single color
-        if np.unique(graphic.colors.value, axis=0).shape[0] > 1:
-            raise ValueError("Use colorbars for multi-colored lines, not legends")
-
-        color = pygfx.Color(np.unique(graphic.colors.value, axis=0).ravel())
+        if label is None:
+            if getattr(graphic, "name", None) is not None:
+                label = graphic.name
+            else:
+                raise ValueError(
+                    "Must specify `label` or Graphic must have a `name` to auto-use as the label"
+                )
 
         self._parent = parent
+        self._graphic = graphic
+        self._label = label
+        # single-color glyphs set this via `_solid_color()`; gradient (cmap) glyphs
+        # leave it None and skip color-update / highlight behavior
+        self._color = None
+        self._position = position  # (x, y) layout position, kept for extent estimation
 
-        super().__init__(label, color)
+        # type-specific marker, built by the subclass (may set self._color)
+        self._glyph_world_object = self._make_glyph()
 
-        graphic.colors.add_event_handler(self._update_color)
-
-        # construct Line WorldObject
-        data = np.array([[0, 0, 0], [3, 0, 0]], dtype=np.float32)
-
-        self._line_world_object = pygfx.Line(
-            geometry=pygfx.Geometry(positions=data),
-            material=pygfx.LineMaterial(
-                alpha_mode="blend",
-                render_queue=RenderQueue.overlay,
-                thickness=8,
-                color=self._color,
-                depth_write=False,
-                depth_test=False,
-            ),
-        )
-
-        # self._line_world_object.world.x = position[0]
+        # follow color changes for single-color items with a per-vertex colors feature
+        colors_feature = getattr(graphic, "colors", None)
+        if self._color is not None and isinstance(colors_feature, VertexColors):
+            colors_feature.add_event_handler(self._update_color)
 
         self._label_world_object = pygfx.Text(
             text=str(label),
-            font_size=6,
+            font_size=LEGEND_FONT_SIZE,
             screen_space=False,
             anchor="middle-left",
             material=pygfx.TextMaterial(
@@ -103,17 +141,35 @@ class LineLegendItem(LegendItem):
         )
 
         self.world_object = pygfx.Group()
-        self.world_object.add(self._line_world_object, self._label_world_object)
+        self.world_object.add(self._glyph_world_object, self._label_world_object)
 
         self.world_object.world.x = position[0]
-        # add 10 to x to account for space for the line
-        self._label_world_object.world.x = position[0] + 10
+        # offset the label to the right, leaving room for the glyph
+        self._label_world_object.world.x = position[0] + LEGEND_LABEL_OFFSET
 
         self.world_object.world.y = position[1]
 
-        self.world_object.add_event_handler(
-            partial(self._highlight_graphic, graphic), "click"
-        )
+        self.world_object.add_event_handler(self._highlight_graphic, "click")
+
+    def _make_glyph(self) -> pygfx.WorldObject:
+        """Build and return the marker WorldObject for this entry. Implemented by subclasses."""
+        raise NotImplementedError
+
+    def _solid_color(self) -> pygfx.Color:
+        """
+        Resolve and store the graphic's single color, for solid-color glyphs.
+
+        Raises ``ValueError`` if the graphic is not single-colored (it has multiple
+        distinct colors and no colormap); such graphics are skipped by the legend.
+        """
+        color = _get_uniform_color(self._graphic)
+        if color is None:
+            raise ValueError(
+                f"Legend cannot represent graphic '{self._label}': it has multiple "
+                f"colors and no colormap. Use a colorbar for multi-colored graphics."
+            )
+        self._color = color
+        return color
 
     @property
     def label(self) -> str:
@@ -123,19 +179,28 @@ class LineLegendItem(LegendItem):
     def label(self, text: str):
         self._parent._check_label_unique(text)
         self._label_world_object.geometry.set_text(text)
+        self._label = text
 
     def _update_color(self, ev: GraphicFeatureEvent):
         new_color = ev.info["value"]
         if np.unique(new_color, axis=0).shape[0] > 1:
             raise ValueError(
-                "LegendError: LineGraphic colors no longer appropriate for legend"
+                "LegendError: graphic colors no longer appropriate for legend"
             )
 
-        self._color = new_color[0]
-        self._line_world_object.material.color = pygfx.Color(self._color)
+        self._color = pygfx.Color(np.unique(new_color, axis=0).ravel())
+        self._glyph_world_object.material.color = self._color
 
-    def _highlight_graphic(self, graphic: Graphic, ev):
-        graphic_color = pygfx.Color(np.unique(graphic.colors.value, axis=0).ravel())
+    def _highlight_graphic(self, ev):
+        # only single-color items support highlighting
+        if self._color is None:
+            return
+
+        graphic = self._graphic
+        graphic_color = _get_uniform_color(graphic)
+
+        if graphic_color is None:
+            return
 
         if graphic_color == self._parent.highlight_color:
             graphic.colors = self._color
@@ -144,6 +209,93 @@ class LineLegendItem(LegendItem):
             orig_color = pygfx.Color(self._color)
             graphic.colors = self._parent.highlight_color
             self._color = orig_color
+
+
+class LineLegendItem(LegendItem):
+    def _make_glyph(self) -> pygfx.WorldObject:
+        # a short horizontal line stroke
+        color = self._solid_color()
+        data = np.array([[0, 0, 0], [3, 0, 0]], dtype=np.float32)
+        return pygfx.Line(
+            geometry=pygfx.Geometry(positions=data),
+            material=pygfx.LineMaterial(
+                alpha_mode="blend",
+                render_queue=RenderQueue.overlay,
+                thickness=8,
+                color=color,
+                depth_write=False,
+                depth_test=False,
+            ),
+        )
+
+
+class ScatterLegendItem(LegendItem):
+    def _make_glyph(self) -> pygfx.WorldObject:
+        # a single filled marker; circle at the type level (matching the graphic's
+        # specific marker shape is a later refinement)
+        color = self._solid_color()
+        positions = np.array([[1.5, 0, 0]], dtype=np.float32)
+        return pygfx.Points(
+            geometry=pygfx.Geometry(positions=positions),
+            material=pygfx.PointsMarkerMaterial(
+                color=color,
+                size=12,
+                marker="circle",
+                edge_color=color,
+                edge_width=0,
+                alpha_mode="blend",
+                render_queue=RenderQueue.overlay,
+                depth_write=False,
+                depth_test=False,
+            ),
+        )
+
+
+class MeshLegendItem(LegendItem):
+    def _make_glyph(self) -> pygfx.WorldObject:
+        # a small filled square swatch
+        color = self._solid_color()
+        glyph = pygfx.Mesh(
+            pygfx.plane_geometry(5, 5),
+            pygfx.MeshBasicMaterial(
+                color=color,
+                alpha_mode="blend",
+                render_queue=RenderQueue.overlay,
+                depth_write=False,
+                depth_test=False,
+            ),
+        )
+        # center the swatch in the same x region the line/marker occupy
+        glyph.world.x = 1.5
+        return glyph
+
+
+class SwatchLegendItem(LegendItem):
+    """Legend entry for colormap-based graphics (e.g. volumes): a gradient swatch."""
+
+    def _make_glyph(self) -> pygfx.WorldObject:
+        name = _get_cmap_name(self._graphic)
+        if name is None:
+            raise ValueError(
+                f"Legend cannot resolve a colormap name for graphic '{self._label}'."
+            )
+
+        # build a small quad textured with the colormap ramp (a mini-colorbar)
+        colors = get_cmap(name)  # (256, 4) RGBA
+        texture = pygfx.Texture(colors[np.newaxis, :, :], dim=2)
+        glyph = pygfx.Mesh(
+            pygfx.plane_geometry(6, 5),
+            pygfx.MeshBasicMaterial(
+                map=pygfx.TextureMap(texture, filter="linear"),
+                alpha_mode="blend",
+                render_queue=RenderQueue.overlay,
+                depth_write=False,
+                depth_test=False,
+            ),
+        )
+        # center the swatch in the same x region the line/marker occupy
+        glyph.world.x = 1.5
+        return glyph
 
 
 class Legend(Graphic):
@@ -272,13 +424,23 @@ class Legend(Graphic):
             if len(self._items) > 0:
                 x_pos = list(self._items.values())[-1].world_object.world.x
 
-            y_pos = new_row_ix * -10
+            y_pos = new_row_ix * -LEGEND_ROW_HEIGHT
             new_row_ix = self._row_counter + 1
 
-        if isinstance(graphic, LineGraphic):
+        # colormap-based graphics (volumes, or cmap-using mesh/scatter/line) get a
+        # gradient swatch; otherwise dispatch by type to a solid-color glyph
+        if _get_cmap_name(graphic) is not None:
+            legend_item = SwatchLegendItem(self, graphic, label, position=(x_pos, y_pos))
+        elif isinstance(graphic, LineGraphic):
             legend_item = LineLegendItem(self, graphic, label, position=(x_pos, y_pos))
+        elif isinstance(graphic, ScatterGraphic):
+            legend_item = ScatterLegendItem(self, graphic, label, position=(x_pos, y_pos))
+        elif isinstance(graphic, MeshGraphic):
+            legend_item = MeshLegendItem(self, graphic, label, position=(x_pos, y_pos))
         else:
-            raise ValueError("Legend only supported for LineGraphic for now.")
+            raise ValueError(
+                f"Legend does not support graphics of type `{type(graphic).__name__}` yet."
+            )
 
         self._legend_items_group.add(legend_item.world_object)
         self._reset_mesh_dims()
@@ -291,6 +453,9 @@ class Legend(Graphic):
         self._col_counter = new_col_ix
         self._row_counter = new_row_ix
 
+        # reframe the dock camera so newly added labels are not clipped
+        self._fit_dock_camera()
+
     def _reset_mesh_dims(self):
         bbox = self._legend_items_group.get_world_bounding_box()
 
@@ -302,6 +467,78 @@ class Legend(Graphic):
         self._mesh.geometry.positions.data[mesh_masks.y_bottom] = -height - 3
         self._mesh.geometry.positions.update_range()
 
+    def get_extent(self) -> tuple[float, float, float, float] | None:
+        """
+        Estimate the world-space extent of the legend content as
+        ``(left, right, top, bottom)``.
+
+        Computed from item layout positions and label lengths so it is valid
+        *before* a render (the text geometry bounds are only laid out on draw).
+        Returns ``None`` if the legend is empty.
+        """
+        if not self._items:
+            return None
+
+        lefts, rights, tops, bottoms = [], [], [], []
+        for item in self._items.values():
+            x, y = item._position
+            lefts.append(x)
+            # label starts after the glyph offset; width ~ chars * per-char width
+            rights.append(x + LEGEND_LABEL_OFFSET + len(item.label) * _WORLD_PER_CHAR)
+            tops.append(y + LEGEND_ROW_HEIGHT / 2)
+            bottoms.append(y - LEGEND_ROW_HEIGHT / 2)
+
+        return min(lefts), max(rights), max(tops), min(bottoms)
+
+    def recommended_dock_size(self, location: str) -> int:
+        """
+        Recommended dock size (px) so the legend's text is legible and not clipped.
+
+        For left/right docks this is a width based on the longest label; for
+        top/bottom docks it is a height based on the number of rows.
+        """
+        extent = self.get_extent()
+        if extent is None:
+            return 100
+
+        left, right, top, bottom = extent
+        # px-per-world target chosen so font_size renders at a legible on-screen size
+        target = 2.3
+        if location in ("left", "right"):
+            return int(min(max((right - left) * target, 90), 320))
+        return int(min(max((top - bottom) * target, 60), 320))
+
+    def _fit_dock_camera(self):
+        """
+        If this legend lives in a ``Dock``, frame its orthographic camera to the
+        legend content so labels are not clipped.
+
+        Uses a square view sized to the larger content dimension with
+        ``maintain_aspect=True``. This matches the framing that looked correct for
+        short labels, but sized to the full content width so long labels fit;
+        ``maintain_aspect`` keeps markers and text undistorted, and the (typically
+        much taller) dock simply shows extra vertical margin.
+        """
+        if self._plot_area.__class__.__name__ != "Dock":
+            return
+
+        extent = self.get_extent()
+        if extent is None:
+            return
+
+        left, right, top, bottom = extent
+        cx, cy = (left + right) / 2, (top + bottom) / 2
+        # square side = larger content dimension (+margin) so the full width fits
+        side = max(right - left, top - bottom) * 1.1 + 4
+
+        camera = self._plot_area.camera
+        camera.maintain_aspect = True
+        state = camera.get_state()
+        state["width"] = side
+        state["height"] = side
+        state["position"] = (cx, cy, state["position"][2])
+        camera.set_state(state)
+
     def remove_graphic(self, graphic: Graphic):
         self._graphics.remove(graphic)
         legend_item = self._items.pop(graphic._fpl_address)
@@ -310,10 +547,12 @@ class Legend(Graphic):
 
     def _reset_item_positions(self):
         for i, (graphic_loc, legend_item) in enumerate(self._items.items()):
-            y_pos = i * -10
+            y_pos = i * -LEGEND_ROW_HEIGHT
             legend_item.world_object.world.y = y_pos
+            legend_item._position = (legend_item._position[0], y_pos)
 
         self._reset_mesh_dims()
+        self._fit_dock_camera()
 
     def reorder(self, labels: Iterable[str]):
         all_labels = [legend_item.label for legend_item in self._items.values()]
