@@ -8,7 +8,13 @@ import pygfx
 from ..utils.enums import RenderQueue
 from ..graphics import Graphic
 from ..graphics.features import GraphicFeatureEvent, VertexColors
-from ..graphics import LineGraphic, ScatterGraphic, MeshGraphic, VectorsGraphic
+from ..graphics import (
+    LineGraphic,
+    ScatterGraphic,
+    MeshGraphic,
+    VectorsGraphic,
+    LineCollection,
+)
 from ..utils import mesh_masks
 from ..utils.functions import get_cmap
 
@@ -30,6 +36,17 @@ def _get_uniform_color(graphic: Graphic) -> pygfx.Color | None:
     attribute (e.g. a colormap-based graphic). Multi-color / colormap glyphs are a
     later increment; for now those graphics are skipped by the legend.
     """
+    # a LineCollection's `.colors` is a CollectionFeature, not a single value; it is
+    # "uniform" only if every member line resolves to the same single color
+    if isinstance(graphic, LineCollection):
+        member_colors = _collection_line_colors(graphic)
+        if member_colors is None:
+            return None
+        unique = np.unique(member_colors, axis=0)
+        if unique.shape[0] != 1:
+            return None
+        return pygfx.Color(unique[0])
+
     colors = getattr(graphic, "colors", None)
     if colors is None:
         return None
@@ -70,6 +87,26 @@ def _get_cmap_name(graphic: Graphic) -> str | None:
     # VertexCmap (scatter/line) exposes a `.name`
     name = getattr(cmap, "name", None)
     return name if isinstance(name, str) else None
+
+
+def _collection_line_colors(graphic: LineCollection) -> np.ndarray | None:
+    """
+    Per-line representative colors of a ``LineCollection`` as an ``(N, 4)`` array.
+
+    Returns ``None`` if any member line is itself multi-colored (and so has no single
+    representative color), or the collection is empty.
+    """
+    cols = []
+    for g in graphic.graphics:
+        c = _get_uniform_color(g)
+        if c is None:
+            return None
+        cols.append(list(c))
+
+    if not cols:
+        return None
+
+    return np.asarray(cols, dtype=np.float32)
 
 
 class LegendItem:
@@ -232,6 +269,48 @@ class LineLegendItem(LegendItem):
                 render_queue=RenderQueue.overlay,
                 thickness=8,
                 color=color,
+                pick_write=True,
+                depth_write=False,
+                depth_test=False,
+            ),
+        )
+
+
+class LineCollectionLegendItem(LegendItem):
+    """
+    Legend entry for a LineCollection: a line stroke colored by the collection's
+    per-line colors -- a solid stroke when the lines share a color, or a gradient
+    stroke when they vary (e.g. a colormapped stack).
+    """
+
+    def _make_glyph(self) -> pygfx.WorldObject:
+        colors = _collection_line_colors(self._graphic)
+
+        if colors is None or len(colors) == 0:
+            # members are individually multi-colored / unresolvable; fall back to a
+            # single color (raises -> entry skipped if even that can't be resolved)
+            color = self._solid_color()
+            colors = np.array([list(color), list(color)], dtype=np.float32)
+        elif len(colors) == 1:
+            # a single line -> duplicate so the stroke has two vertices
+            colors = np.repeat(colors, 2, axis=0)
+
+        # a uniform collection behaves like a single-color entry (enables highlight)
+        if np.unique(colors, axis=0).shape[0] == 1:
+            self._color = pygfx.Color(colors[0])
+
+        n = len(colors)
+        xs = np.linspace(0, 3, n, dtype=np.float32)
+        positions = np.column_stack(
+            [xs, np.zeros(n, dtype=np.float32), np.zeros(n, dtype=np.float32)]
+        )
+        return pygfx.Line(
+            geometry=pygfx.Geometry(positions=positions, colors=colors),
+            material=pygfx.LineMaterial(
+                alpha_mode="blend",
+                render_queue=RenderQueue.overlay,
+                thickness=8,
+                color_mode="vertex",
                 pick_write=True,
                 depth_write=False,
                 depth_test=False,
@@ -512,6 +591,10 @@ class Legend(Graphic):
         # gradient swatch; otherwise dispatch by type to a solid-color glyph
         if _get_cmap_name(graphic) is not None:
             legend_item = SwatchLegendItem(self, graphic, label, position=(x_pos, y_pos))
+        elif isinstance(graphic, LineCollection):
+            legend_item = LineCollectionLegendItem(
+                self, graphic, label, position=(x_pos, y_pos)
+            )
         elif isinstance(graphic, LineGraphic):
             legend_item = LineLegendItem(self, graphic, label, position=(x_pos, y_pos))
         elif isinstance(graphic, ScatterGraphic):
