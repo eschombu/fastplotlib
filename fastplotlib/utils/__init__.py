@@ -12,6 +12,8 @@ from .enums import *
 class _Config:
     party_parrot: bool
     global_view_state: Optional[dict] = None
+    last_view_state: Optional[dict] = None
+    last_save_path_prefix: Optional[str] = None
 
 
 config = _Config(party_parrot=False)

@@ -12,6 +12,8 @@ from ..utils import config
 
 # angle (radians) each orbit-button press rotates the camera about the focal point
 ORBIT_INCREMENT = radians(45)
+DEFAULT_SAVE_PATH_PREFIX = 'snapshot'
+TS_FORMAT = '%Y-%m-%d_%H-%M-%S'
 
 try:
     # Display snapshot upon figure closure if matplotlib is installed
@@ -137,7 +139,8 @@ class SubplotToolbar(Window):
             # save snapshot -> open dialog to specify path
             if imgui.button(fa.ICON_FA_CAMERA):
                 # seed with a short, editable relative default (saved relative to cwd)
-                self._save_path_buf = f"snapshot_{datetime.now().strftime('%Y-%m-%d_%H-%M-%S')}.png"
+                prefix = config.last_save_path_prefix or DEFAULT_SAVE_PATH_PREFIX
+                self._save_path_buf = f"{prefix}_{datetime.now().strftime(TS_FORMAT)}.png"
                 # defer open_popup to outside the begin_horizontal id scope so it
                 # matches begin_popup_modal's id (see below)
                 self._open_save_dialog = True
@@ -153,7 +156,7 @@ class SubplotToolbar(Window):
             if imgui.is_item_hovered(0):
                 imgui.set_tooltip("save view")
 
-            # move viewpoint based on global variable
+            # move viewpoint based on manually stored global variable
             if imgui.button(fa.ICON_FA_LOCATION_CROSSHAIRS):
                 if config.global_view_state is not None:
                     self._subplot.get_figure().canvas.set_logical_size(*config.global_view_state['size'])
@@ -161,8 +164,20 @@ class SubplotToolbar(Window):
             if imgui.is_item_hovered(0):
                 imgui.set_tooltip("go to saved view")
 
+            # move viewpoint based on automatically stored global variable
+            if imgui.button(fa.ICON_FA_CLOCK_ROTATE_LEFT):
+                if config.last_view_state is not None:
+                    self._subplot.get_figure().canvas.set_logical_size(*config.last_view_state['size'])
+                    self._subplot.camera.set_state(config.last_view_state['state'])
+            if imgui.is_item_hovered(0):
+                imgui.set_tooltip("go to last view")
+
             # close figure and display snapshot
             if imgui.button(fa.ICON_FA_POWER_OFF):
+                config.last_view_state = {
+                    'size': self._subplot.get_figure().canvas.get_logical_size(),
+                    'state': self._subplot.camera.get_state(),
+                }
                 figure = self._subplot
                 while not isinstance(figure, Figure):
                     figure = figure.parent
@@ -192,7 +207,16 @@ class SubplotToolbar(Window):
             imgui.set_next_item_width(400)
             _, self._save_path_buf = imgui.input_text("##save_path", self._save_path_buf)
             if imgui.button("Save"):
-                self._save_snapshot(Path(self._save_path_buf).expanduser())
+                save_path = Path(self._save_path_buf).expanduser()
+                self._save_snapshot(save_path)
+                last_save_path_no_ext = self._save_path_buf.rsplit('.', 1)[0]
+                candidate_timestamp = '_'.join(last_save_path_no_ext.split('_')[-2:])
+                try:
+                    timestamp = datetime.strptime(candidate_timestamp, TS_FORMAT)
+                    last_save_path_prefix = '_'.join(last_save_path_no_ext.split('_')[:2])
+                except ValueError:
+                    last_save_path_prefix = last_save_path_no_ext
+                config.last_save_path_prefix = last_save_path_prefix
                 imgui.close_current_popup()
             imgui.same_line()
             if imgui.button("Cancel"):
