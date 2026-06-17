@@ -11,7 +11,7 @@ from ..layouts._utils import IMGUI_TOOLBAR_HEIGHT
 from ..utils import config
 
 # angle (radians) each orbit-button press rotates the camera about the focal point
-ORBIT_INCREMENT = radians(45)
+ORBIT_INCREMENT = radians(90)
 DEFAULT_SAVE_PATH_PREFIX = 'snapshot'
 TS_FORMAT = '%Y-%m-%d_%H-%M-%S'
 
