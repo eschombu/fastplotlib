@@ -43,12 +43,8 @@ class SubplotToolbar(Window):
             )
 
     def _save_snapshot(self, save_path: Path):
-        figure = self._subplot
-        while not isinstance(figure, Figure):
-            figure = figure.parent
-        if not isinstance(figure, Figure):
-            print("Could not get fastplotlib Figure from input object", flush=True)
-        elif mpl_plt is not None:
+        figure = self._subplot.get_figure()
+        if mpl_plt is not None:
             snapshot = figure.export_numpy(rgb=True)
             figure_size = figure.canvas.get_physical_size()
             fig, ax = mpl_plt.subplots(figsize=tuple(np.asarray(figure_size) / 100))
@@ -60,6 +56,8 @@ class SubplotToolbar(Window):
             print("matplotlib is not installed, could not save snapshot!", flush=True)
 
     def update(self):
+        figure = self._subplot.get_figure()
+
         # get subplot rect
         x, y, width, height = self._subplot.frame.rect
 
@@ -139,8 +137,11 @@ class SubplotToolbar(Window):
             # save snapshot -> open dialog to specify path
             if imgui.button(fa.ICON_FA_CAMERA):
                 # seed with a short, editable relative default (saved relative to cwd)
-                prefix = config.last_save_path_prefix or DEFAULT_SAVE_PATH_PREFIX
-                self._save_path_buf = f"{prefix}_{datetime.now().strftime(TS_FORMAT)}.png"
+                if hasattr(figure, "save_path"):
+                    self._save_path_buf = figure.save_path
+                else:
+                    prefix = config.last_save_path_prefix or DEFAULT_SAVE_PATH_PREFIX
+                    self._save_path_buf = f"{prefix}_{datetime.now().strftime(TS_FORMAT)}.png"
                 # defer open_popup to outside the begin_horizontal id scope so it
                 # matches begin_popup_modal's id (see below)
                 self._open_save_dialog = True
@@ -178,18 +179,12 @@ class SubplotToolbar(Window):
                     'size': self._subplot.get_figure().canvas.get_logical_size(),
                     'state': self._subplot.camera.get_state(),
                 }
-                figure = self._subplot
-                while not isinstance(figure, Figure):
-                    figure = figure.parent
-                if not isinstance(figure, Figure):
-                    print("Could not get fastplotlib Figure from input object", flush=True)
-                else:
-                    snapshot = figure.export_numpy(rgb=True)
-                    figure_size = figure.canvas.get_physical_size()
-                    figure.close()
-                    if mpl_plt is not None:
-                        snapshot_fig, ax = mpl_plt.subplots(figsize=tuple(np.asarray(figure_size) / 100))
-                        ax.imshow(snapshot)
+                snapshot = figure.export_numpy(rgb=True)
+                figure_size = figure.canvas.get_physical_size()
+                figure.close()
+                if mpl_plt is not None:
+                    snapshot_fig, ax = mpl_plt.subplots(figsize=tuple(np.asarray(figure_size) / 100))
+                    ax.imshow(snapshot)
             if imgui.is_item_hovered(0):
                 imgui.set_tooltip("close figure")
 
