@@ -11,7 +11,7 @@ from ._base import (
 )
 
 from ._positions import VertexPositions
-from ...utils.functions import get_cmap
+from ...utils.functions import get_cmap_lut
 from ...utils.triangulation import triangulate
 
 
@@ -25,7 +25,7 @@ def resolve_cmap_mesh(cmap) -> pygfx.TextureMap | None:
     elif isinstance(cmap, pygfx.Texture):
         pygfx_cmap = pygfx.TextureMap(cmap)
     elif isinstance(cmap, (str, dict)):
-        pygfx_cmap = pygfx.cm.create_colormap(get_cmap(cmap))
+        pygfx_cmap = pygfx.cm.create_colormap(get_cmap_lut(cmap))
     else:
         map = np.asarray(cmap)
         if map.ndim == 2:  # 1D plus color

@@ -245,7 +245,7 @@ def test_cmap(
     cmap_transform_norm /= cmap_transform_norm.max()
     cmap_transform_norm *= 255
 
-    truth = fpl.utils.get_cmap("viridis", alpha=1)
+    truth = fpl.utils.get_cmap_lut("viridis", alpha=1)
     truth = np.vstack([truth[val] for val in cmap_transform_norm.astype(int)])
 
     graphic.cmap.transform = cmap_transform

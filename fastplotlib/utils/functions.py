@@ -138,14 +138,14 @@ COLORMAP_NAMES = {
 }
 
 
-def get_cmap(name: str, alpha: float = 1.0, gamma: float = 1.0) -> np.ndarray:
+def get_cmap_lut(cmap: str | cmap_lib.Colormap, alpha: float = 1.0, gamma: float = 1.0) -> np.ndarray:
     """
     Get a colormap as numpy array
 
     Parameters
     ----------
-    name: str
-        name of colormap
+    cmap: str | cmap.Colormap
+        name of colormap, or a ``cmap.Colormap`` instance (e.g. a custom colormap)
     alpha: float
         alpha, 0.0 - 1.0
     gamma: float
@@ -158,9 +158,11 @@ def get_cmap(name: str, alpha: float = 1.0, gamma: float = 1.0) -> np.ndarray:
 
     """
 
-    cmap = cmap_lib.Colormap(name).lut(256, gamma=gamma)
-    cmap[:, -1] = alpha
-    return cmap.astype(np.float32)
+    if isinstance(cmap, str):
+        cmap = cmap_lib.Colormap(cmap)
+    colors = cmap.lut(256, gamma=gamma)
+    colors[:, -1] = alpha
+    return colors.astype(np.float32)
 
 
 def make_colors(n_colors: int, cmap: str, alpha: float = 1.0) -> np.ndarray:
@@ -205,7 +207,7 @@ def make_colors(n_colors: int, cmap: str, alpha: float = 1.0) -> np.ndarray:
 
 
 def get_cmap_texture(name: str, alpha: float = 1.0) -> Texture:
-    return Texture(get_cmap(name, alpha), dim=1)
+    return Texture(get_cmap_lut(name, alpha), dim=1)
 
 
 def make_colors_dict(labels: Sequence, cmap: str, **kwargs) -> OrderedDict:
@@ -373,7 +375,7 @@ def parse_cmap_values(
                 f"len(cmap_values) != len(data): {len(transform)} != {n_colors}"
             )
 
-        colormap = get_cmap(cmap_name)
+        colormap = get_cmap_lut(cmap_name)
 
         n_colors = colormap.shape[0] - 1
 

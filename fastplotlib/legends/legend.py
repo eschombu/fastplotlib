@@ -2,6 +2,7 @@ from functools import partial
 from collections import OrderedDict
 from typing import Iterable
 
+import cmap as cmap_lib
 import numpy as np
 import pygfx
 
@@ -16,7 +17,7 @@ from ..graphics import (
     LineCollection,
 )
 from ..utils import mesh_masks
-from ..utils.functions import get_cmap
+from ..utils.functions import get_cmap_lut
 
 
 # legend layout constants (world units)
@@ -66,26 +67,25 @@ def _get_uniform_color(graphic: Graphic) -> pygfx.Color | None:
         return None
 
 
-def _get_cmap_name(graphic: Graphic) -> str | None:
+def _get_cmap(graphic: Graphic) -> str | cmap_lib.Colormap | None:
     """
-    Return the graphic's colormap name if it has one, else ``None``.
+    Return the graphic's colormap (a name string or a ``cmap.Colormap``), else ``None``.
 
-    Handles ``ImageVolumeGraphic``/``MeshGraphic`` (``.cmap`` is the name string) and
-    ``ScatterGraphic``/``LineGraphic`` (``.cmap`` is a ``VertexCmap`` with a ``.name``).
-    Non-string cmaps (e.g. a mesh given a Texture/dict) and graphics without a cmap
-    return ``None``.
+    Handles ``ImageVolumeGraphic``/``MeshGraphic`` (``.cmap`` is a name string or, for a
+    custom colormap, a ``cmap.Colormap`` instance) and ``ScatterGraphic``/``LineGraphic``
+    (``.cmap`` is a ``VertexCmap`` exposing a ``.name``). A ``cmap.Colormap`` is returned
+    as-is so the swatch is built from the actual colormap rather than a name that may not
+    be resolvable. Graphics without a usable cmap return ``None``.
     """
     try:
         cmap = getattr(graphic, "cmap", None)
     except Exception:
-        return None
+        cmap = None
 
-    if cmap is None:
-        return None
-    if isinstance(cmap, str):
+    if isinstance(cmap, (str, cmap_lib.Colormap)):
         return cmap
 
-    # VertexCmap (scatter/line) exposes a `.name`
+    # VertexCmap (scatter/line) exposes a `.name` string (may be None if no cmap set)
     name = getattr(cmap, "name", None)
     return name if isinstance(name, str) else None
 
@@ -384,14 +384,14 @@ class SwatchLegendItem(LegendItem):
     """Legend entry for colormap-based graphics (e.g. volumes): a gradient swatch."""
 
     def _make_glyph(self) -> pygfx.WorldObject:
-        name = _get_cmap_name(self._graphic)
-        if name is None:
+        cmap = _get_cmap(self._graphic)
+        if cmap is None:
             raise ValueError(
-                f"Legend cannot resolve a colormap name for graphic '{self._label}'."
+                f"Legend cannot resolve a colormap for graphic '{self._label}'."
             )
 
         # build a small quad textured with the colormap ramp (a mini-colorbar)
-        colors = get_cmap(name)  # (256, 4) RGBA
+        colors = get_cmap_lut(cmap)  # (256, 4) RGBA
         texture = pygfx.Texture(colors[np.newaxis, :, :], dim=2)
         glyph = pygfx.Mesh(
             pygfx.plane_geometry(6, 5),
@@ -575,7 +575,7 @@ class Legend(Graphic):
 
         # colormap-based graphics (volumes, or cmap-using mesh/scatter/line) get a
         # gradient swatch; otherwise dispatch by type to a solid-color glyph
-        if _get_cmap_name(graphic) is not None:
+        if _get_cmap(graphic) is not None:
             legend_item = SwatchLegendItem(self, graphic, label, position=(x_pos, y_pos))
         elif isinstance(graphic, LineCollection):
             legend_item = LineCollectionLegendItem(
